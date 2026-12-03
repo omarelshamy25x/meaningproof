@@ -71,6 +71,119 @@ Presence (all kinds; `optional` and `nullable` default to false):
 | null | null | PASS if `nullable`, else FAIL |
 | absent or value | the other state | FAIL (absent, unexpected value or null mismatch) |
 
+### Worked example for each rule kind
+
+Each rule below is quoted from an example contract in this repository, with the command that checks it and the lines the report returns for it. The commands write the report to `/tmp/report.json` and then select one rule result from it; the report itself is JSON on standard output, and `jq` is only here to shorten it. Piping into `jq` replaces the exit code with `jq`'s, so the exit codes quoted below are `verify`'s own, read from a run without the pipe. Build first with `cargo build --release --locked`.
+
+**`identity`.** This is `rules[0]` of [`examples/supply-chain/contract.json`](../../examples/supply-chain/contract.json). The source SKU is compared with the field the target calls `product_id`:
+
+```json
+{ "kind": "identity", "id": "sku-preserved", "source": "/sku", "target": "/product_id" }
+```
+
+```sh
+./target/release/meaningproof verify \
+  --contract examples/supply-chain/contract.json \
+  --source examples/supply-chain/source.json \
+  --target examples/supply-chain/targets/fail-sku-case-changed.json \
+  --include-values > /tmp/report.json
+jq '.results[] | select(.rule_id == "sku-preserved")' /tmp/report.json
+```
+
+```json
+{
+  "rule_id": "sku-preserved",
+  "kind": "identity",
+  "outcome": "FAIL",
+  "code": "VALUE_MISMATCH",
+  "message": "identity value differs",
+  "source_value": "\"ACME-1001\"",
+  "expected_target_value": "\"ACME-1001\"",
+  "target_value": "\"acme-1001\""
+}
+```
+
+The comparison is byte for byte, so a change of case is a mismatch. `verify` exits 1 here, because the report is FAIL. With `targets/pass.json` the same rule reports `PASS` / `OK`, and an integer identity is compared the same way: `units-per-case` puts 12 against 12.
+
+**`monetary`.** This is `rules[1]` of [`examples/finance/contract.json`](../../examples/finance/contract.json). The source amount is minor units with exponent 2, the target is a decimal:
+
+```json
+{
+  "kind": "monetary",
+  "id": "payment-amount",
+  "source": {
+    "amount": "/amount_cents",
+    "currency": "/currency",
+    "representation": { "type": "minor_units", "exponent": 2 }
+  },
+  "target": {
+    "amount": "/amount",
+    "currency": "/currency",
+    "representation": { "type": "decimal" }
+  }
+}
+```
+
+```sh
+./target/release/meaningproof verify \
+  --contract examples/finance/contract.json \
+  --source examples/finance/source.json \
+  --target examples/finance/targets/fail-scaling.json \
+  --include-values > /tmp/report.json
+jq '.results[] | select(.rule_id == "payment-amount")' /tmp/report.json
+```
+
+```json
+{
+  "rule_id": "payment-amount",
+  "kind": "monetary",
+  "outcome": "FAIL",
+  "code": "VALUE_MISMATCH",
+  "message": "target amount differs from the expected value",
+  "source_value": "12.50 USD",
+  "expected_target_value": "12.50 USD",
+  "target_value": "1250.00 USD"
+}
+```
+
+The exponent conversion is the point: 1250 minor units at exponent 2 is 12.50, and the target scaled it a second time. There is no tolerance. A reversed sign reports `SIGN_CHANGE` (`targets/fail-sign.json`) and a changed currency reports `CURRENCY_MISMATCH` (`targets/fail-currency.json`), both FAIL.
+
+**`quantity`.** This is `rules[2]` of [`examples/supply-chain/contract.json`](../../examples/supply-chain/contract.json). The net weight moves from kg to g under the contract's factor:
+
+```json
+{
+  "kind": "quantity",
+  "id": "net-weight",
+  "factor": "1000",
+  "source": { "value": "/net_weight", "unit": "/net_weight_unit", "expected_unit": "kg" },
+  "target": { "value": "/net_weight_g", "unit": "/net_weight_unit", "expected_unit": "g" }
+}
+```
+
+```sh
+./target/release/meaningproof verify \
+  --contract examples/supply-chain/contract.json \
+  --source examples/supply-chain/source.json \
+  --target examples/supply-chain/targets/fail-net-weight-unconverted.json \
+  --include-values > /tmp/report.json
+jq '.results[] | select(.rule_id == "net-weight")' /tmp/report.json
+```
+
+```json
+{
+  "rule_id": "net-weight",
+  "kind": "quantity",
+  "outcome": "FAIL",
+  "code": "VALUE_MISMATCH",
+  "message": "target quantity differs from the expected value",
+  "source_value": "2.5 kg",
+  "expected_target_value": "2500.0 g",
+  "target_value": "2.5 g"
+}
+```
+
+The factor is exact: 2.5 × 1000 = 2500, and the target changed the unit label without converting the number. A wrong or missing unit label reports `UNIT_MISMATCH` instead (`targets/fail-net-weight-unit-label.json`), and the value is not compared under a label that does not match.
+
 ## Report
 
 Fields: `report_format`, `report_version`, `engine_version`, `contract` (id, version), `outcome`, `disclosure` (`redacted` or `full`), `summary` (counts per outcome), `error` (code, input, message, and `detail` in full disclosure; only for input-level errors), `results[]` (`rule_id`, `kind`, `outcome`, `code`, `message`, and in full disclosure `source_value`, `expected_target_value`, `target_value`, `detail`). Serialization order is fixed and the report contains no timestamps or host data, so equal inputs produce identical bytes. Reason codes and error codes are stable identifiers; messages are for people.
